@@ -1,0 +1,192 @@
+package au.techbench.benchsms
+
+import android.Manifest
+import android.app.role.RoleManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Telephony
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import au.techbench.benchsms.gateway.GatewayService
+import au.techbench.benchsms.net.ApiClient
+import au.techbench.benchsms.store.Prefs.pairedDeviceId
+import au.techbench.benchsms.store.Prefs.deviceName
+import au.techbench.benchsms.store.Prefs.pairedDeviceToken
+import au.techbench.benchsms.store.Prefs.gatewayEnabled
+import au.techbench.benchsms.store.Prefs.lastStatus
+import au.techbench.benchsms.store.Prefs.paired
+import au.techbench.benchsms.store.Prefs.phoneNumber
+import au.techbench.benchsms.store.Prefs.pollIntervalSec
+import au.techbench.benchsms.store.Prefs.batchSize
+import au.techbench.benchsms.store.Prefs.serverUrl
+
+class MainActivity : AppCompatActivity() {
+
+    private val perms = mutableListOf(
+        Manifest.permission.RECEIVE_SMS,
+        Manifest.permission.READ_SMS,
+        Manifest.permission.SEND_SMS,
+        Manifest.permission.RECEIVE_MMS,
+        Manifest.permission.READ_PHONE_STATE,
+    ).apply {
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.toTypedArray()
+
+    private lateinit var status: TextView
+    private lateinit var statusDot: View
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        status = findViewById(R.id.status)
+        statusDot = findViewById(R.id.status_dot)
+
+        findViewById<EditText>(R.id.server_url).setText(serverUrl)
+        findViewById<EditText>(R.id.device_name).setText(deviceName)
+        findViewById<EditText>(R.id.phone_number).setText(phoneNumber)
+        findViewById<EditText>(R.id.poll_interval).setText(pollIntervalSec.toString())
+        findViewById<EditText>(R.id.batch_size).setText(batchSize.toString())
+
+        findViewById<Button>(R.id.btn_permissions).setOnClickListener {
+            ActivityCompat.requestPermissions(this, perms, 1)
+        }
+        findViewById<Button>(R.id.btn_default_sms).setOnClickListener {
+            requestDefaultSms()
+        }
+        findViewById<Button>(R.id.btn_pair).setOnClickListener { pair() }
+        findViewById<Button>(R.id.btn_toggle).setOnClickListener { toggleGateway() }
+        findViewById<Button>(R.id.btn_save_poll).setOnClickListener { savePollSettings() }
+        findViewById<Button>(R.id.btn_battery).setOnClickListener { requestBatteryExemption() }
+    }
+
+    private fun savePollSettings() {
+        pollIntervalSec = findViewById<EditText>(R.id.poll_interval)
+            .text.toString().toIntOrNull() ?: 30
+        batchSize = findViewById<EditText>(R.id.batch_size)
+            .text.toString().toIntOrNull() ?: 10
+        toast("Poll settings saved -- applies to the running gateway")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val granted = perms.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        val isDefault = Telephony.Sms.getDefaultSmsPackage(this) == packageName
+        val pm = getSystemService(PowerManager::class.java)
+        val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
+        status.text = buildString {
+            append("Permissions: ${if (granted) "granted" else "MISSING"}\n")
+            append("Default SMS app: ${if (isDefault) "yes" else "NO -- required for MMS"}\n")
+            append("Battery optimisation: ${if (batteryOk) "exempt" else "RESTRICTED -- tap below"}\n")
+            append("Paired: ${if (paired()) "yes (device #$pairedDeviceId)" else "no"}\n")
+            append("Gateway: ${if (gatewayEnabled) "enabled" else "disabled"} · service ${if (GatewayService.running) "running" else "stopped"}\n")
+            append("Status: $lastStatus")
+        }
+        val alive = gatewayEnabled && GatewayService.running
+        statusDot.setBackgroundResource(if (alive) R.drawable.dot_on else R.drawable.dot_off)
+        findViewById<Button>(R.id.btn_toggle).text =
+            if (gatewayEnabled) "Stop gateway" else "Start gateway"
+        findViewById<Button>(R.id.btn_save_poll).text =
+            "Save poll settings · every $pollIntervalSec s · $batchSize msg"
+    }
+
+    private fun pair() {
+        serverUrl = findViewById<EditText>(R.id.server_url).text.toString()
+        deviceName = findViewById<EditText>(R.id.device_name).text.toString()
+        phoneNumber = findViewById<EditText>(R.id.phone_number).text.toString()
+        val code = findViewById<EditText>(R.id.pairing_code).text.toString()
+        savePollSettingsQuietly()
+
+        if (serverUrl.isBlank() || code.isBlank()) {
+            toast("Server URL + pairing code required"); return
+        }
+        val ctx = this
+        Thread {
+            val result = ApiClient(ctx).pair(code, ctx.deviceName, ctx.phoneNumber)
+            runOnUiThread {
+                if (result != null) {
+                    ctx.pairedDeviceId = result.first
+                    ctx.pairedDeviceToken = result.second
+                    toast("Paired as device #${result.first}")
+                } else {
+                    toast("Pairing failed -- check URL + code")
+                }
+                refreshStatus()
+            }
+        }.start()
+    }
+
+    private fun toggleGateway() {
+        if (gatewayEnabled) {
+            gatewayEnabled = false
+            stopService(Intent(this, GatewayService::class.java))
+        } else {
+            if (!paired()) { toast("Pair first"); return }
+            gatewayEnabled = true
+            ContextCompat.startForegroundService(this, Intent(this, GatewayService::class.java))
+        }
+        refreshStatus()
+    }
+
+    private fun requestBatteryExemption() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            toast("Already exempt from battery optimisation"); return
+        }
+        startActivity(
+            Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+        )
+    }
+
+    private fun requestDefaultSms() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = getSystemService(RoleManager::class.java)
+            if (rm.isRoleAvailable(RoleManager.ROLE_SMS) && !rm.isRoleHeld(RoleManager.ROLE_SMS)) {
+                startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_SMS), 2)
+                return
+            }
+        }
+        @Suppress("DEPRECATION")
+        startActivity(Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+            .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName))
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        refreshStatus()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshStatus()
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun savePollSettingsQuietly() {
+        pollIntervalSec = findViewById<EditText>(R.id.poll_interval)
+            .text.toString().toIntOrNull() ?: 30
+        batchSize = findViewById<EditText>(R.id.batch_size)
+            .text.toString().toIntOrNull() ?: 10
+    }
+}

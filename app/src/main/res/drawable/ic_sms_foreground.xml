@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BenchSMS adaptive-icon foreground (108dp canvas, content inside the
+     ~66dp safe zone). Speech bubble + ascending signal bars. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- bubble -->
+    <path
+        android:fillColor="#4F8CFF"
+        android:pathData="M27,37.5c0,-7.4 6,-13.5 13.5,-13.5h27c7.5,0 13.5,6.1 13.5,13.5v16.9c0,7.4 -6,13.5 -13.5,13.5h-15.2l-11,9.3v-9.3c-3.1,-1.8 -5,-5.2 -5,-8.8V37.5z" />
+    <!-- signal bars -->
+    <path android:fillColor="#0F1115" android:pathData="M41.3,44.6h4.2v10.1h-4.2z" />
+    <path android:fillColor="#0F1115" android:pathData="M49.8,41.1h4.2v15.1h-4.2z" />
+    <path android:fillColor="#0F1115" android:pathData="M58.3,37.6h4.2v20.1h-4.2z" />
+    <path android:fillColor="#0F1115" android:pathData="M66.8,34.1h4.2v25.1h-4.2z" />
+</vector>

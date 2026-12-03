@@ -1,0 +1,131 @@
+package au.techbench.benchsms.net
+
+import android.content.Context
+import au.techbench.benchsms.store.Prefs.pairedDeviceToken
+import au.techbench.benchsms.store.Prefs.serverUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class MediaRef(val id: Int, val mime: String, val filename: String, val url: String)
+data class OutboxMessage(
+    val id: Int, val sid: String, val type: String,
+    val to: String, val from: String?, val body: String?,
+    val media: List<MediaRef>
+)
+data class Attachment(val mime: String, val filename: String, val dataB64: String)
+
+/** Thin synchronous wrapper over the BenchSMS device API. Call off the main thread. */
+class ApiClient(private val ctx: Context) {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonType = "application/json".toMediaType()
+
+    private fun builder(path: String): Request.Builder = Request.Builder()
+        .url(ctx.serverUrl + path)
+        .header("Authorization", "Bearer " + ctx.pairedDeviceToken)
+        .header("Accept", "application/json")
+
+    private fun post(path: String, body: JSONObject): JSONObject? {
+        return try {
+            http.newCall(builder(path).post(body.toString().toRequestBody(jsonType)).build())
+                .execute().use { res ->
+                    val text = res.body?.string() ?: return null
+                    if (!res.isSuccessful) return JSONObject().put("__error", "HTTP ${res.code}: $text")
+                    JSONObject(text)
+                }
+        } catch (e: Exception) {
+            JSONObject().put("__error", e.message ?: "network error")
+        }
+    }
+
+    // Unauthenticated -- exchanges a pairing code for a device token
+    fun pair(code: String, name: String, number: String): Pair<Int, String>? {
+        val req = Request.Builder()
+            .url(ctx.serverUrl + "/api/v1/device/pair")
+            .post(JSONObject()
+                .put("code", code).put("name", name).put("phone_number", number)
+                .toString().toRequestBody(jsonType))
+            .build()
+        return try {
+            http.newCall(req).execute().use { res ->
+                val obj = JSONObject(res.body?.string() ?: return null)
+                if (res.isSuccessful) obj.getInt("device_id") to obj.getString("token") else null
+            }
+        } catch (e: Exception) { null }
+    }
+
+    fun heartbeat(battery: Int?, signal: String?, appVersion: String, phoneNumber: String): Boolean =
+        post("/api/v1/device/heartbeat", JSONObject()
+            .put("battery", battery ?: JSONObject.NULL)
+            .put("signal", signal ?: JSONObject.NULL)
+            .put("app_version", appVersion)
+            .put("phone_number", phoneNumber))?.has("__error") == false
+
+    fun outbox(limit: Int = 10): Pair<List<OutboxMessage>, String?> {
+        return try {
+            http.newCall(builder("/api/v1/device/outbox?limit=$limit").get().build())
+                .execute().use { res ->
+                    if (!res.isSuccessful) return emptyList<OutboxMessage>() to "HTTP ${res.code}"
+                    val arr = JSONObject(res.body?.string() ?: return emptyList<OutboxMessage>() to "empty body")
+                        .getJSONArray("messages")
+                    val list = mutableListOf<OutboxMessage>()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.getJSONObject(i)
+                        val media = mutableListOf<MediaRef>()
+                        val ma = m.optJSONArray("media") ?: JSONArray()
+                        for (j in 0 until ma.length()) {
+                            val a = ma.getJSONObject(j)
+                            media.add(MediaRef(a.getInt("id"), a.optString("mime"),
+                                a.optString("filename"), a.getString("url")))
+                        }
+                        list.add(OutboxMessage(
+                            m.getInt("id"), m.optString("sid"), m.optString("type", "sms"),
+                            m.getString("to"), m.optString("from").ifBlank { null },
+                            m.optString("body"), media))
+                    }
+                    list to null
+                }
+        } catch (e: Exception) {
+            emptyList<OutboxMessage>() to (e.message ?: "network error")
+        }
+    }
+
+    fun reportResult(id: Int, status: String, error: String? = null, segments: Int? = null): Boolean =
+        post("/api/v1/device/messages/$id/result", JSONObject()
+            .put("status", status)
+            .put("error", error ?: JSONObject.NULL)
+            .put("segments", segments ?: JSONObject.NULL))?.has("__error") == false
+
+    fun postInbound(
+        from: String, body: String?, type: String = "sms",
+        receivedAt: String? = null, subject: String? = null,
+        attachments: List<Attachment> = emptyList()
+    ): Boolean {
+        val arr = JSONArray()
+        attachments.forEach { arr.put(JSONObject()
+            .put("mime", it.mime).put("filename", it.filename).put("data", it.dataB64)) }
+        return post("/api/v1/device/inbound", JSONObject()
+            .put("from", from).put("body", body ?: "")
+            .put("type", type).put("subject", subject ?: JSONObject.NULL)
+            .put("received_at", receivedAt ?: JSONObject.NULL)
+            .put("attachments", arr))?.has("__error") == false
+    }
+
+    fun downloadAttachment(url: String): ByteArray? {
+        return try {
+            http.newCall(Request.Builder().url(url)
+                .header("Authorization", "Bearer " + ctx.pairedDeviceToken).build())
+                .execute().use { res -> if (res.isSuccessful) res.body?.bytes() else null }
+        } catch (e: Exception) { null }
+    }
+}
