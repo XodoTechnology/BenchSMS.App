@@ -7,3 +7,7 @@
 /app/build/
 /app/release/
 .cxx/
+
+# Release signing (never commit)
+/keystore/
+/keystore.properties
