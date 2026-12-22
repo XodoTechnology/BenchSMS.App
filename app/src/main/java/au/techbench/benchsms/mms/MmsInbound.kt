@@ -21,6 +21,11 @@ import android.util.Base64
  */
 object MmsInbound {
 
+    private const val MAX_PARTS = 10
+    private const val MAX_BODY_CHARS = 64 * 1024
+    private const val MAX_CONF_BYTES = 8 * 1024 * 1024
+    private const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+
     fun handlePush(ctx: Context, pduBytes: ByteArray) {
         val api = ApiClient(ctx)
         val ind = PduParser.parse(pduBytes) ?: return
@@ -40,10 +45,16 @@ object MmsInbound {
 
         var body = ""
         val attachments = mutableListOf<Attachment>()
-        conf.parts.forEach { p ->
+        // Bounded: a malformed/hostile retrieve-conf can't produce a
+        // giant payload for the outbound queue.
+        conf.parts.take(MAX_PARTS).forEach { p ->
             if (p.contentType.startsWith("text/")) {
-                body += String(p.data, Charsets.UTF_8)
-            } else {
+                if (body.length < MAX_BODY_CHARS) {
+                    body += String(p.data, Charsets.UTF_8).take(MAX_BODY_CHARS - body.length)
+                }
+            } else if (p.data.size <= MAX_ATTACHMENT_BYTES) {
+                // Server rejects decoded payloads over 2MB -- don't ship
+                // bloat the queue can't deliver anyway.
                 attachments.add(Attachment(
                     mime = p.contentType,
                     filename = p.name ?: "media",
@@ -51,7 +62,7 @@ object MmsInbound {
                 ))
             }
         }
-        api.postInbound(from, body, "mms", date, subject, attachments)
+        api.postInbound(from.take(64), body, "mms", date, subject?.take(255), attachments)
     }
 
     /**
@@ -80,12 +91,25 @@ object MmsInbound {
         } catch (_: Exception) { }
 
         return try {
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return null
             val conn = (network?.openConnection(java.net.URL(url))
                 ?: java.net.URL(url).openConnection()) as HttpURLConnection
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.requestMethod = "GET"
-            if (conn.responseCode in 200..299) conn.inputStream.readBytes() else null
+            if (conn.responseCode !in 200..299) return null
+            // Bounded read -- readBytes() would let a hostile endpoint OOM us.
+            val ins = conn.inputStream
+            val out = java.io.ByteArrayOutputStream()
+            val tmp = ByteArray(8192)
+            var total = 0
+            while (total < MAX_CONF_BYTES) {
+                val n = ins.read(tmp, 0, minOf(tmp.size, MAX_CONF_BYTES - total))
+                if (n < 0) break
+                out.write(tmp, 0, n)
+                total += n
+            }
+            out.toByteArray()
         } catch (_: Exception) {
             null
         } finally {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Self-hosted gateways are commonly plain HTTP on a LAN, and the server
+     host is user-configured at pairing time, so cleartext stays permitted.
+     The app validates the URL scheme before pairing and warns on http://. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

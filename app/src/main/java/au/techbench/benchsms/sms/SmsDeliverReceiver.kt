@@ -19,6 +19,8 @@ import java.util.Locale
 class SmsDeliverReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Protected broadcast, but verify anyway -- cheap insurance.
+        if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         if (parts.isEmpty()) return
 

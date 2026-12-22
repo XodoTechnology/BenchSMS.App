@@ -1,6 +1,5 @@
 package au.techbench.benchsms.mms
 
-import android.app.Activity
 import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
@@ -25,10 +24,14 @@ object MmsSender {
             msg.body?.takeIf { it.isNotBlank() }?.let {
                 parts.add(MmsComposer.Part("text/plain", "text.txt", it.toByteArray(Charsets.UTF_8)))
             }
-            msg.media.forEach { m ->
-                api.downloadAttachment(m.url)?.let { data ->
-                    parts.add(MmsComposer.Part(m.mime, m.filename.ifBlank { "media" }, data))
+            for (m in msg.media) {
+                val data = api.downloadAttachment(m.url)
+                if (data == null) {
+                    // Don't silently send an MMS with pieces missing.
+                    api.reportResult(msg.id, "failed", "media fetch failed: ${m.filename}")
+                    return
                 }
+                parts.add(MmsComposer.Part(m.mime, m.filename.ifBlank { "media" }, data))
             }
             if (parts.isEmpty()) {
                 api.reportResult(msg.id, "failed", "no content -- media fetch failed")
@@ -57,6 +60,7 @@ object MmsSender {
             )
 
             SmsSender.pending[msg.id] = SmsSender.Pending(1)
+            SmsSender.armWatchdog(api, msg.id)
             ctx.getSystemService(SmsManager::class.java)
                 .sendMultimediaMessage(ctx, uri, null, null, sent)
         } catch (e: Exception) {

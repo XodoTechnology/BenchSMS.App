@@ -13,8 +13,8 @@ object Prefs {
         set(v) = p(this).edit().putString("server_url", v.trimEnd('/')).apply()
 
     var Context.pairedDeviceToken: String
-        get() = p(this).getString("device_token", "") ?: ""
-        set(v) = p(this).edit().putString("device_token", v).apply()
+        get() = TokenStore.load(this) ?: ""
+        set(v) { TokenStore.save(this, v) }
 
     var Context.pairedDeviceId: Int
         get() = p(this).getInt("device_id", 0)
@@ -47,4 +47,24 @@ object Prefs {
         set(v) = p(this).edit().putInt("batch_size", v.coerceIn(1, 50)).apply()
 
     fun Context.paired() = serverUrl.isNotBlank() && pairedDeviceToken.isNotBlank()
+
+    /**
+     * Normalize a user-entered server URL. Bare host[:port] gets http://
+     * (LAN gateways are usually plain HTTP). Returns null for anything that
+     * isn't a usable http(s) URL -- including embedded credentials.
+     */
+    fun normalizeServerUrl(raw: String): String? {
+        var s = raw.trim()
+        if (s.isEmpty()) return null
+        if (!s.contains("://")) s = "http://$s"
+        val uri = try {
+            android.net.Uri.parse(s)
+        } catch (e: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        if (uri.host.isNullOrBlank() || !uri.userInfo.isNullOrBlank()) return null
+        return s.trimEnd('/')
+    }
 }

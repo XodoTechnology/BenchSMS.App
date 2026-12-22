@@ -23,14 +23,16 @@ object SmsSender {
     const val EXTRA_PART = "part"
 
     private const val PART_TIMEOUT_MS = 90_000L
+    private const val DELIVERY_WINDOW_MS = 5 * 60_000L
 
     data class Pending(
         val total: Int,
         var done: Int = 0,
         var failedReason: String? = null,
-        var reported: Boolean = false,
+        var sentReported: Boolean = false,
         var deliveredDone: Int = 0,
-        var deliveredReported: Boolean = false
+        var deliveredReported: Boolean = false,
+        var deliveryFailed: Boolean = false
     )
 
     val pending = ConcurrentHashMap<Int, Pending>()
@@ -45,6 +47,7 @@ object SmsSender {
             return
         }
         pending[msg.id] = Pending(parts.size)
+        armWatchdog(api, msg.id)
 
         val sentIntents = ArrayList<PendingIntent>()
         val deliveryIntents = ArrayList<PendingIntent>()
@@ -58,18 +61,29 @@ object SmsSender {
         } catch (e: Exception) {
             pending.remove(msg.id)
             api.reportResult(msg.id, "failed", e.message ?: "send failed")
-            return
         }
+    }
 
-        // Watchdog -- a part result that never arrives must not wedge the message
+    /**
+     * Two timers per message:
+     *  - 90s: if the radio never reported all parts sent, fail the message.
+     *  - 5min: delivery reports can lag 'sent' by minutes; once the window
+     *    closes the entry is dropped and 'sent' stands as the final status.
+     * The entry deliberately survives the 'sent' report so late delivery
+     * reports still reach onDeliveredResult.
+     */
+    fun armWatchdog(api: ApiClient, msgId: Int) {
         Handler(Looper.getMainLooper()).postDelayed({
-            val p = pending[msg.id]
-            if (p != null && !p.reported) {
-                p.reported = true
-                pending.remove(msg.id)
-                api.reportResult(msg.id, "failed", "timed out waiting for radio (${p.done}/${p.total} parts)")
+            val p = pending[msgId] ?: return@postDelayed
+            synchronized(p) {
+                if (p.sentReported) return@postDelayed
+                p.sentReported = true
+                pending.remove(msgId)
+                val detail = "timed out waiting for radio (${p.done}/${p.total} parts)"
+                Thread { api.reportResult(msgId, "failed", detail) }.start()
             }
         }, PART_TIMEOUT_MS)
+        Handler(Looper.getMainLooper()).postDelayed({ pending.remove(msgId) }, DELIVERY_WINDOW_MS)
     }
 
     private fun pendingIntent(ctx: Context, msgId: Int, action: String, part: Int): PendingIntent {
@@ -89,19 +103,22 @@ object SmsSender {
     fun onPartResult(ctx: Context, api: ApiClient, msgId: Int, resultCode: Int) {
         val p = pending[msgId] ?: return
         synchronized(p) {
-            if (p.reported) return
+            if (p.sentReported) return
             p.done++
             if (resultCode != Activity.RESULT_OK && p.failedReason == null) {
                 p.failedReason = errorName(resultCode)
             }
             if (p.failedReason != null) {
-                p.reported = true
+                p.sentReported = true
                 pending.remove(msgId)
                 api.reportResult(msgId, "failed", p.failedReason)
             } else if (p.done >= p.total) {
-                p.reported = true
-                pending.remove(msgId)
-                api.reportResult(msgId, "sent", segments = p.total)
+                p.sentReported = true
+                // Keep the entry -- carrier delivery reports arrive later.
+                // If 'delivered' somehow beat us here, don't downgrade it.
+                if (!p.deliveredReported) {
+                    api.reportResult(msgId, "sent", segments = p.total)
+                }
             }
         }
     }
@@ -110,14 +127,15 @@ object SmsSender {
     fun onDeliveredResult(ctx: Context, api: ApiClient, msgId: Int, resultCode: Int) {
         val p = pending[msgId] ?: return
         synchronized(p) {
-            if (p.deliveredReported) return
-            p.deliveredDone++
+            if (p.deliveredReported || p.deliveryFailed) return
             // resultCode != RESULT_OK on a delivery intent means carrier said failed
-            if (resultCode != Activity.RESULT_OK) return
+            if (resultCode != Activity.RESULT_OK) {
+                p.deliveryFailed = true
+                return
+            }
+            p.deliveredDone++
             if (p.deliveredDone >= p.total) {
                 p.deliveredReported = true
-                // Keep the entry -- a 'sent' report may still be in flight; the
-                // watchdog cleans it up. Delivered is terminal, so report now.
                 api.reportResult(msgId, "delivered", segments = p.total)
             }
         }

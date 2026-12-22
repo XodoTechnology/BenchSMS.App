@@ -13,6 +13,7 @@ import au.techbench.benchsms.BenchSmsApp
 import au.techbench.benchsms.MainActivity
 import au.techbench.benchsms.R
 import au.techbench.benchsms.net.ApiClient
+import au.techbench.benchsms.net.ApiQueue
 import au.techbench.benchsms.sms.SmsSender
 import au.techbench.benchsms.store.Prefs.batchSize
 import au.techbench.benchsms.store.Prefs.lastStatus
@@ -29,7 +30,7 @@ import au.techbench.benchsms.store.Prefs.pollIntervalSec
 class GatewayService : Service() {
 
     companion object {
-        const val HEARTBEAT_EVERY = 4   // every 4th poll (~1 min at 15s default)
+        private const val HEARTBEAT_MS = 60_000L  // server marks offline after 120s
         private const val NOTIF_ID = 1
         var running = false
     }
@@ -38,7 +39,7 @@ class GatewayService : Service() {
     private lateinit var handler: Handler
     private lateinit var api: ApiClient
     private var wakeLock: PowerManager.WakeLock? = null
-    private var ticks = 0
+    private var lastHeartbeatAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,8 +82,14 @@ class GatewayService : Service() {
     private fun tick() {
         if (!paired()) { lastStatus = "not paired"; updateNotif("Not paired"); return }
 
-        ticks++
-        if (ticks % HEARTBEAT_EVERY == 1) {
+        // Flush anything the network dropped earlier (inbound texts, results).
+        ApiQueue.drain(this, api)
+
+        // Wall-clock heartbeat -- poll-count heartbeats drift with the
+        // configured interval and can miss the server's 120s online window.
+        val now = System.currentTimeMillis()
+        if (now - lastHeartbeatAt >= HEARTBEAT_MS) {
+            lastHeartbeatAt = now
             api.heartbeat(batteryLevel(), signalLabel(), appVersion(), phoneNumber)
         }
 

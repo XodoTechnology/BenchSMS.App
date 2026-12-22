@@ -35,16 +35,38 @@ class ApiClient(private val ctx: Context) {
         .header("Authorization", "Bearer " + ctx.pairedDeviceToken)
         .header("Accept", "application/json")
 
-    private fun post(path: String, body: JSONObject): JSONObject? {
+    private fun rawPost(path: String, body: JSONObject): Pair<Int, String> {
         return try {
             http.newCall(builder(path).post(body.toString().toRequestBody(jsonType)).build())
-                .execute().use { res ->
-                    val text = res.body?.string() ?: return null
-                    if (!res.isSuccessful) return JSONObject().put("__error", "HTTP ${res.code}: $text")
-                    JSONObject(text)
-                }
+                .execute().use { res -> res.code to (res.body?.string() ?: "") }
         } catch (e: Exception) {
-            JSONObject().put("__error", e.message ?: "network error")
+            0 to (e.message ?: "network error")
+        }
+    }
+
+    private fun post(path: String, body: JSONObject): JSONObject? {
+        val (code, text) = rawPost(path, body)
+        if (code !in 200..299) {
+            return JSONObject().put("__error",
+                if (code == 0) text.ifBlank { "network error" } else "HTTP $code: $text")
+        }
+        return try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            JSONObject().put("__error", "invalid JSON response")
+        }
+    }
+
+    enum class PostStatus { OK, UNAUTHORIZED, PERMANENT, TRANSIENT }
+
+    /** Status-only variant for ApiQueue -- distinguishes retryable failures. */
+    fun postStatus(path: String, body: JSONObject): PostStatus {
+        val (code, _) = rawPost(path, body)
+        return when {
+            code in 200..299 -> PostStatus.OK
+            code == 401 || code == 403 -> PostStatus.UNAUTHORIZED
+            code == 408 || code == 429 || code >= 500 || code == 0 -> PostStatus.TRANSIENT
+            else -> PostStatus.PERMANENT
         }
     }
 
@@ -100,11 +122,16 @@ class ApiClient(private val ctx: Context) {
         }
     }
 
-    fun reportResult(id: Int, status: String, error: String? = null, segments: Int? = null): Boolean =
-        post("/api/v1/device/messages/$id/result", JSONObject()
+    fun reportResult(id: Int, status: String, error: String? = null, segments: Int? = null): Boolean {
+        val path = "/api/v1/device/messages/$id/result"
+        val payload = JSONObject()
             .put("status", status)
             .put("error", error ?: JSONObject.NULL)
-            .put("segments", segments ?: JSONObject.NULL))?.has("__error") == false
+            .put("segments", segments ?: JSONObject.NULL)
+        val ok = post(path, payload)?.has("__error") == false
+        if (!ok) ApiQueue.enqueue(ctx, path, payload)
+        return ok
+    }
 
     fun postInbound(
         from: String, body: String?, type: String = "sms",
@@ -114,11 +141,15 @@ class ApiClient(private val ctx: Context) {
         val arr = JSONArray()
         attachments.forEach { arr.put(JSONObject()
             .put("mime", it.mime).put("filename", it.filename).put("data", it.dataB64)) }
-        return post("/api/v1/device/inbound", JSONObject()
+        val payload = JSONObject()
             .put("from", from).put("body", body ?: "")
             .put("type", type).put("subject", subject ?: JSONObject.NULL)
             .put("received_at", receivedAt ?: JSONObject.NULL)
-            .put("attachments", arr))?.has("__error") == false
+            .put("attachments", arr)
+        val ok = post("/api/v1/device/inbound", payload)?.has("__error") == false
+        // An inbound text is gone forever if this POST fails -- queue it.
+        if (!ok) ApiQueue.enqueue(ctx, "/api/v1/device/inbound", payload)
+        return ok
     }
 
     fun downloadAttachment(url: String): ByteArray? {

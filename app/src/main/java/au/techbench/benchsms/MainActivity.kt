@@ -25,6 +25,7 @@ import au.techbench.benchsms.store.Prefs.pairedDeviceToken
 import au.techbench.benchsms.store.Prefs.gatewayEnabled
 import au.techbench.benchsms.store.Prefs.lastStatus
 import au.techbench.benchsms.store.Prefs.paired
+import au.techbench.benchsms.store.Prefs.normalizeServerUrl
 import au.techbench.benchsms.store.Prefs.phoneNumber
 import au.techbench.benchsms.store.Prefs.pollIntervalSec
 import au.techbench.benchsms.store.Prefs.batchSize
@@ -94,6 +95,11 @@ class MainActivity : AppCompatActivity() {
             append("Default SMS app: ${if (isDefault) "yes" else "NO -- required for MMS"}\n")
             append("Battery optimisation: ${if (batteryOk) "exempt" else "RESTRICTED -- tap below"}\n")
             append("Paired: ${if (paired()) "yes (device #$pairedDeviceId)" else "no"}\n")
+            if (serverUrl.isNotBlank()) {
+                append("Server: $serverUrl" +
+                    if (serverUrl.startsWith("http://")) "  (plaintext -- use https)" else "")
+                append("\n")
+            }
             append("Gateway: ${if (gatewayEnabled) "enabled" else "disabled"} · service ${if (GatewayService.running) "running" else "stopped"}\n")
             append("Status: $lastStatus")
         }
@@ -106,14 +112,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pair() {
-        serverUrl = findViewById<EditText>(R.id.server_url).text.toString()
+        val normalized = normalizeServerUrl(
+            findViewById<EditText>(R.id.server_url).text.toString())
+        if (normalized == null) {
+            toast("Server URL must be http(s)://host[:port]"); return
+        }
+        serverUrl = normalized
         deviceName = findViewById<EditText>(R.id.device_name).text.toString()
         phoneNumber = findViewById<EditText>(R.id.phone_number).text.toString()
         val code = findViewById<EditText>(R.id.pairing_code).text.toString()
         savePollSettingsQuietly()
 
-        if (serverUrl.isBlank() || code.isBlank()) {
-            toast("Server URL + pairing code required"); return
+        if (code.isBlank()) {
+            toast("Pairing code required"); return
         }
         val ctx = this
         Thread {
@@ -122,7 +133,13 @@ class MainActivity : AppCompatActivity() {
                 if (result != null) {
                     ctx.pairedDeviceId = result.first
                     ctx.pairedDeviceToken = result.second
-                    toast("Paired as device #${result.first}")
+                    // Round-trip verify: keystore may be unavailable on
+                    // some devices -- don't claim success if it didn't save.
+                    if (ctx.pairedDeviceToken.isBlank()) {
+                        toast("Paired, but secure token storage failed on this device")
+                    } else {
+                        toast("Paired as device #${result.first}")
+                    }
                 } else {
                     toast("Pairing failed -- check URL + code")
                 }
