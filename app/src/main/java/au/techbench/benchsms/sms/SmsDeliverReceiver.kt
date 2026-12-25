@@ -7,6 +7,7 @@ import android.content.Intent
 import android.provider.Telephony
 import android.telephony.SmsMessage
 import au.techbench.benchsms.net.ApiClient
+import au.techbench.benchsms.store.MessageLog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,13 +34,26 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     val body = group.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
                     val whenMs = group.first().timestampMillis
                     writeToProvider(context, from, body, whenMs)
-                    ApiClient(context).postInbound(
+                    val api = ApiClient(context)
+                    val ok = api.postInbound(
                         from = from,
                         body = body,
                         type = "sms",
                         receivedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(whenMs))
                     )
+                    MessageLog.log(context, "in", "sms", from, body,
+                        if (ok) "received" else "received-offline")
+                    if (!ok) {
+                        api.postInbound("bench-diag", "[diag] sms: server postInbound failed", "sms")
+                    }
                 }
+            } catch (t: Throwable) {
+                MessageLog.log(context, "in", "diag", "bench-diag",
+                    "sms inbound: ${t.javaClass.simpleName}: ${t.message}", "diag")
+                try {
+                    ApiClient(context).postInbound(
+                        "bench-diag", "[diag] sms inbound: ${t.javaClass.simpleName}: ${t.message}", "sms")
+                } catch (_: Throwable) { }
             } finally {
                 async.finish()
             }

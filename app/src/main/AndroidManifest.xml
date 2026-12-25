@@ -12,12 +12,16 @@
     <!-- Gateway plumbing -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Lets ConnectivityManager.requestNetwork() ask for cellular/MMS transports -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Lets the app hand a downloaded APK to the system installer (self-update) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".BenchSmsApp"
@@ -47,6 +51,11 @@
             </intent-filter>
         </activity>
 
+        <!-- On-device message history + resend -->
+        <activity
+            android:name=".MessageLogActivity"
+            android:exported="false" />
+
         <!-- Polls BenchSMS for the outbound queue, sends via SIM.
              specialUse: dataSync FGS is capped at 6h/24h on Android 15+,
              which would kill a 24/7 gateway. -->
@@ -70,6 +79,13 @@
         </receiver>
 
         <!-- Inbound MMS push: WAP_PUSH_DELIVER reaches the default SMS app -->
+        <receiver
+            android:name=".mms.DebugPduReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="au.techbench.benchsms.DEBUG_MMS" />
+            </intent-filter>
+        </receiver>
         <receiver
             android:name=".mms.WapPushReceiver"
             android:exported="true"
@@ -100,6 +116,17 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Shares the downloaded update APK with the system installer -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Required by the default-SMS role contract -->
         <service

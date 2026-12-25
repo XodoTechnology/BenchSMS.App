@@ -19,6 +19,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import au.techbench.benchsms.gateway.GatewayService
 import au.techbench.benchsms.net.ApiClient
+import au.techbench.benchsms.store.MessageLog
+import au.techbench.benchsms.net.Release
+import au.techbench.benchsms.net.Updater
 import au.techbench.benchsms.store.Prefs.pairedDeviceId
 import au.techbench.benchsms.store.Prefs.deviceName
 import au.techbench.benchsms.store.Prefs.pairedDeviceToken
@@ -45,12 +48,15 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var status: TextView
     private lateinit var statusDot: View
+    private lateinit var logPreview: TextView
+    private var pendingUpdate: Release? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         status = findViewById(R.id.status)
         statusDot = findViewById(R.id.status_dot)
+        logPreview = findViewById(R.id.log_preview)
 
         findViewById<EditText>(R.id.server_url).setText(serverUrl)
         findViewById<EditText>(R.id.device_name).setText(deviceName)
@@ -68,6 +74,69 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_toggle).setOnClickListener { toggleGateway() }
         findViewById<Button>(R.id.btn_save_poll).setOnClickListener { savePollSettings() }
         findViewById<Button>(R.id.btn_battery).setOnClickListener { requestBatteryExemption() }
+        findViewById<Button>(R.id.btn_update).setOnClickListener { startUpdate() }
+        findViewById<Button>(R.id.btn_check_update).setOnClickListener { checkForUpdate(manual = true) }
+        findViewById<Button>(R.id.btn_open_log).setOnClickListener {
+            startActivity(Intent(this, MessageLogActivity::class.java))
+        }
+        findViewById<TextView>(R.id.version_label).append("\nBenchSMS v" + Updater(this).currentVersionName())
+        checkForUpdate()
+    }
+
+    /** Silent check on open; the manual button bypasses nothing -- it just reports. */
+    private fun checkForUpdate(manual: Boolean = false) {
+        val btn = findViewById<Button>(R.id.btn_check_update)
+        val ctx = this
+        if (manual) {
+            btn.isEnabled = false
+            btn.text = "Checking…"
+        }
+        Thread {
+            val rel = Updater(ctx).check()
+            runOnUiThread {
+                btn.isEnabled = true
+                btn.text = "Check for updates"
+                when {
+                    rel != null -> {
+                        pendingUpdate = rel
+                        findViewById<Button>(R.id.btn_update).apply {
+                            text = "Update to v${rel.versionName} available"
+                            visibility = View.VISIBLE
+                        }
+                        if (manual) toast("Update v${rel.versionName} available")
+                    }
+                    manual -> toast("Up to date (v" + Updater(ctx).currentVersionName() + ")")
+                }
+            }
+        }.start()
+    }
+
+    private fun startUpdate() {
+        val rel = pendingUpdate ?: return
+        val up = Updater(this)
+        if (!up.canInstall()) {
+            toast("Allow installs from this app first")
+            up.openInstallPermissionSettings()
+            return
+        }
+        val btn = findViewById<Button>(R.id.btn_update)
+        btn.isEnabled = false
+        btn.text = "Downloading update…"
+        Thread {
+            val apk = up.download(rel) { pct ->
+                runOnUiThread { btn.text = "Downloading update… $pct%" }
+            }
+            runOnUiThread {
+                btn.isEnabled = true
+                if (apk == null) {
+                    btn.text = "Update to v${rel.versionName} -- retry?"
+                    toast("Download failed -- check connection")
+                } else {
+                    btn.text = "Installing…"
+                    up.install(apk)
+                }
+            }
+        }.start()
     }
 
     private fun savePollSettings() {
@@ -80,6 +149,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Self-heal: updates/reinstalls kill the service; restart it when the
+        // user opens the app with the gateway still enabled.
+        if (gatewayEnabled && paired() && !GatewayService.running) {
+            ContextCompat.startForegroundService(this, Intent(this, GatewayService::class.java))
+        }
         refreshStatus()
     }
 
@@ -105,6 +179,9 @@ class MainActivity : AppCompatActivity() {
         }
         val alive = gatewayEnabled && GatewayService.running
         statusDot.setBackgroundResource(if (alive) R.drawable.dot_on else R.drawable.dot_off)
+        val recent = MessageLog.recent(this, 3)
+        logPreview.text = if (recent.isEmpty()) "No messages logged yet"
+            else recent.joinToString("\n") { MessageLog.line(it) }
         findViewById<Button>(R.id.btn_toggle).text =
             if (gatewayEnabled) "Stop gateway" else "Start gateway"
         findViewById<Button>(R.id.btn_save_poll).text =

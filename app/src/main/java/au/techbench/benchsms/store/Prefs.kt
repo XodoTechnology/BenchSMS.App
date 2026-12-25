@@ -9,7 +9,8 @@ object Prefs {
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     var Context.serverUrl: String
-        get() = p(this).getString("server_url", "") ?: ""
+        get() = p(this).getString("server_url", "")?.takeIf { it.isNotBlank() }
+            ?: "https://sms.techbench.au"
         set(v) = p(this).edit().putString("server_url", v.trimEnd('/')).apply()
 
     var Context.pairedDeviceToken: String
@@ -45,6 +46,11 @@ object Prefs {
     var Context.batchSize: Int
         get() = p(this).getInt("batch_size", 10)
         set(v) = p(this).edit().putInt("batch_size", v.coerceIn(1, 50)).apply()
+
+    /** Last time the update check ran -- throttles checks to once per 24h. */
+    var Context.lastUpdateCheck: Long
+        get() = p(this).getLong("last_update_check", 0L)
+        set(v) = p(this).edit().putLong("last_update_check", v).apply()
 
     fun Context.paired() = serverUrl.isNotBlank() && pairedDeviceToken.isNotBlank()
 

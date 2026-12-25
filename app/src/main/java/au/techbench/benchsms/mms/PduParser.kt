@@ -84,6 +84,45 @@ object PduParser {
             return textString()
         }
 
+        /**
+         * Carrier PDUs encode many string fields as Value-length + bytes
+         * (short length, or 0x1F + uintvar for long values) rather than
+         * NUL-terminated text. Handle both so we never desync the header walk.
+         */
+        fun valueString(): String {
+            if (pos >= data.size) return ""
+            val peek = data[pos].toInt() and 0xFF
+            return when {
+                peek == 0x1F -> { pos++; String(bytes(uintvar()), Charsets.ISO_8859_1).trimEnd('\u0000') }
+                peek in 1..0x1E -> { pos++; String(bytes(peek), Charsets.ISO_8859_1).trimEnd('\u0000') }
+                else -> textString()
+            }
+        }
+
+        /**
+         * X-Mms-MMS-Version is a short-int pair per spec, but carriers also
+         * send a single byte. Consume 2 only when a plausible field byte
+         * follows them, otherwise consume 1.
+         */
+        fun versionValue(): String {
+            if (pos >= data.size) return ""
+            if (remaining >= 3 && (data[pos + 2].toInt() and 0xFF) >= 0x80) {
+                return String(bytes(2), Charsets.ISO_8859_1)
+            }
+            return String(bytes(minOf(1, remaining)), Charsets.ISO_8859_1)
+        }
+
+        /** Message-Class is a single token byte (sometimes length-prefixed). */
+        fun classValue(): String {
+            if (pos >= data.size) return ""
+            val peek = data[pos].toInt() and 0xFF
+            return when {
+                peek == 0x1F -> { pos++; String(bytes(uintvar()), Charsets.ISO_8859_1) }
+                peek in 1..0x1E -> { pos++; String(bytes(peek), Charsets.ISO_8859_1) }
+                else -> String(bytes(1), Charsets.ISO_8859_1)
+            }
+        }
+
         fun bytes(n: Int): ByteArray =
             data.copyOfRange(pos, minOf(pos + n, data.size)).also { pos += it.size }
     }
@@ -101,10 +140,15 @@ object PduParser {
             if (field < 0x80) break
             r.pos++
             when (field) {
-                H_MESSAGE_TYPE -> { messageType = r.u8(); headers[field] = messageType }
-                H_MMS_VERSION -> headers[field] = r.u8()
-                H_TRANSACTION_ID, H_CONTENT_LOCATION, H_MESSAGE_CLASS ->
-                    headers[field] = r.textString()
+                H_MESSAGE_TYPE -> {
+                    // Single-byte value; some carriers length-prefix it.
+                    if (r.remaining > 1 && (r.data[r.pos].toInt() and 0xFF) in 1..0x1E) r.pos++
+                    messageType = r.u8(); headers[field] = messageType
+                }
+                H_MMS_VERSION -> headers[field] = r.versionValue()
+                H_TRANSACTION_ID, H_CONTENT_LOCATION ->
+                    headers[field] = r.valueString()
+                H_MESSAGE_CLASS -> headers[field] = r.classValue()
                 H_FROM -> headers[field] = fromValue(r)
                 H_SUBJECT -> headers[field] = r.encodedString()
                 H_DATE, H_EXPIRY, H_MESSAGE_SIZE -> headers[field] = r.longInt()
@@ -120,19 +164,27 @@ object PduParser {
         return if (messageType < 0) null else Pdu(messageType, headers, emptyList())
     }
 
-    /** From = Value-length (Address-present-token Encoded-string | Insert-address-token). */
+    /**
+     * From = Value-length (Address-present-token Encoded-string |
+     * Insert-address-token). The declared length is authoritative -- carriers
+     * pad the value, so after extracting the address we jump to valueEnd
+     * rather than trusting the structural parse position.
+     */
     private fun fromValue(r: Reader): String {
         if (r.remaining <= 0) return ""
-        val peek = r.data[r.pos].toInt() and 0xFF
-        if (peek in 0x01..0x1F) {
-            r.pos++                        // value-length -- string is NUL-terminated anyway
-            return when (val tok = r.u8()) {
-                0x81 -> ""                 // insert-address -- anonymous sender
-                0x80 -> r.encodedString()  // address-present
-                else -> { r.pos--; r.encodedString() }
-            }
+        var valueEnd = -1
+        when (val peek = r.data[r.pos].toInt() and 0xFF) {
+            0x1F -> { r.pos++; valueEnd = r.pos + r.uintvar() }
+            in 1..0x1E -> { r.pos++; valueEnd = r.pos + peek }
         }
-        return r.textString()
+        if (r.remaining <= 0) return ""
+        val addr = when (val tok = r.u8()) {
+            0x81 -> ""                 // insert-address -- anonymous sender
+            0x80 -> r.encodedString()  // address-present
+            else -> { r.pos--; r.encodedString() }
+        }
+        if (valueEnd > 0) r.pos = minOf(valueEnd, r.data.size)
+        return addr
     }
 
     private fun contentTypeValue(r: Reader): String {
@@ -153,7 +205,7 @@ object PduParser {
         when (val peek = r.data[r.pos].toInt() and 0xFF) {
             in 0x80..0xFF -> r.pos++
             0x1F -> { r.pos++; r.bytes(r.uintvar()) }
-            in 1..0x1F -> r.bytes(peek)
+            in 1..0x1F -> { r.pos++; r.bytes(peek) }
             else -> r.textString()
         }
     }

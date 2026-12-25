@@ -133,6 +133,10 @@ class ApiClient(private val ctx: Context) {
         return ok
     }
 
+    /** Ask the server to re-queue a finished outbound message for resend. */
+    fun requeue(id: Int): Boolean =
+        post("/api/v1/device/messages/$id/requeue", JSONObject())?.has("__error") == false
+
     fun postInbound(
         from: String, body: String?, type: String = "sms",
         receivedAt: String? = null, subject: String? = null,
