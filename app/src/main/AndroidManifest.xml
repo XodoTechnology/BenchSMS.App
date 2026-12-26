@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Dialer-role call handling: answer + play greeting + auto-SMS -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <!-- Gateway plumbing -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -48,6 +50,16 @@
                 <data android:scheme="smsto" />
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
+            </intent-filter>
+            <!-- Dialer-role eligibility: handle DIAL intents -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
             </intent-filter>
         </activity>
 
@@ -127,6 +139,27 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Default-dialer in-call service: answer+hangup incoming calls,
+             auto-SMS to AU mobiles, report attempts to the panel.
+             Cellular calls reach it as Call objects; only active while
+             BenchSMS holds the DIALER role. -->
+        <!-- Required for ROLE_DIALER eligibility on targetSdk 33+.
+             No in-call UI is needed: calls are handled and dropped. -->
+        <service
+            android:name=".call.BenchInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <meta-data
+                android:name="android.telecom.IN_CALL_SERVICE_UI"
+                android:value="true" />
+            <meta-data
+                android:name="android.telecom.IN_CALL_SERVICE_CAR_MODE_UI"
+                android:value="false" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
 
         <!-- Required by the default-SMS role contract -->
         <service

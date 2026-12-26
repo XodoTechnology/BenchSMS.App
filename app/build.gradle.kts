@@ -18,8 +18,8 @@ android {
         applicationId = "au.techbench.benchsms"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.22"
+        versionCode = 27
+        versionName = "1.26"
     }
 
     signingConfigs {

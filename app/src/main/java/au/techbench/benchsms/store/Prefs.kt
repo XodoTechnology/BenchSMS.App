@@ -52,6 +52,21 @@ object Prefs {
         get() = p(this).getLong("last_update_check", 0L)
         set(v) = p(this).edit().putLong("last_update_check", v).apply()
 
+    // --- Call handling (default-dialer role) ---
+
+    /** Master switch: answer+hangup incoming calls, auto-SMS AU mobiles,
+     *  report every attempt to the panel. */
+    var Context.autoSmsOnCall: Boolean
+        get() = p(this).getBoolean("auto_sms_on_call", false)
+        set(v) = p(this).edit().putBoolean("auto_sms_on_call", v).apply()
+
+    var Context.autoSmsText: String
+        get() = p(this).getString("auto_sms_text",
+            "Hi, it's TechBench -- we can't take calls but we got your number. " +
+                "Reply here by text and we'll help you out.")
+            ?: ""
+        set(v) = p(this).edit().putString("auto_sms_text", v).apply()
+
     fun Context.paired() = serverUrl.isNotBlank() && pairedDeviceToken.isNotBlank()
 
     /**

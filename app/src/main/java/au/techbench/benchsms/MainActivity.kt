@@ -12,6 +12,7 @@ import android.provider.Telephony
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -32,6 +33,8 @@ import au.techbench.benchsms.store.Prefs.normalizeServerUrl
 import au.techbench.benchsms.store.Prefs.phoneNumber
 import au.techbench.benchsms.store.Prefs.pollIntervalSec
 import au.techbench.benchsms.store.Prefs.batchSize
+import au.techbench.benchsms.store.Prefs.autoSmsOnCall
+import au.techbench.benchsms.store.Prefs.autoSmsText
 import au.techbench.benchsms.store.Prefs.serverUrl
 
 class MainActivity : AppCompatActivity() {
@@ -42,6 +45,7 @@ class MainActivity : AppCompatActivity() {
         Manifest.permission.SEND_SMS,
         Manifest.permission.RECEIVE_MMS,
         Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.ANSWER_PHONE_CALLS,
     ).apply {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
@@ -63,6 +67,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<EditText>(R.id.phone_number).setText(phoneNumber)
         findViewById<EditText>(R.id.poll_interval).setText(pollIntervalSec.toString())
         findViewById<EditText>(R.id.batch_size).setText(batchSize.toString())
+        findViewById<MaterialSwitch>(R.id.switch_auto_sms).isChecked = autoSmsOnCall
+        findViewById<EditText>(R.id.auto_sms_text).setText(autoSmsText)
 
         findViewById<Button>(R.id.btn_permissions).setOnClickListener {
             ActivityCompat.requestPermissions(this, perms, 1)
@@ -79,6 +85,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_open_log).setOnClickListener {
             startActivity(Intent(this, MessageLogActivity::class.java))
         }
+        findViewById<Button>(R.id.btn_default_dialer).setOnClickListener {
+            requestDefaultDialer()
+        }
+        findViewById<Button>(R.id.btn_save_calls).setOnClickListener { saveCallSettings() }
         findViewById<TextView>(R.id.version_label).append("\nBenchSMS v" + Updater(this).currentVersionName())
         checkForUpdate()
     }
@@ -162,11 +172,15 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
         val isDefault = Telephony.Sms.getDefaultSmsPackage(this) == packageName
+        val rm = getSystemService(RoleManager::class.java)
+        val isDialer = rm.isRoleHeld(RoleManager.ROLE_DIALER)
         val pm = getSystemService(PowerManager::class.java)
         val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
         status.text = buildString {
             append("Permissions: ${if (granted) "granted" else "MISSING"}\n")
             append("Default SMS app: ${if (isDefault) "yes" else "NO -- required for MMS"}\n")
+            append("Default dialer: ${if (isDialer) "yes" else "no -- needed for call handling"}\n")
+            append("Call handling: ${if (autoSmsOnCall) "on" else "off"}\n")
             append("Battery optimisation: ${if (batteryOk) "exempt" else "RESTRICTED -- tap below"}\n")
             append("Paired: ${if (paired()) "yes (device #$pairedDeviceId)" else "no"}\n")
             if (serverUrl.isNotBlank()) {
@@ -261,6 +275,25 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         startActivity(Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
             .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName))
+    }
+
+    private fun requestDefaultDialer() {
+        val rm = getSystemService(RoleManager::class.java)
+        if (rm.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+            !rm.isRoleHeld(RoleManager.ROLE_DIALER)
+        ) {
+            startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER), 3)
+        } else {
+            toast("Default dialer role ${if (rm.isRoleHeld(RoleManager.ROLE_DIALER)) "already held" else "not available"}")
+        }
+    }
+
+    private fun saveCallSettings() {
+        autoSmsOnCall = findViewById<MaterialSwitch>(R.id.switch_auto_sms).isChecked
+        autoSmsText = findViewById<EditText>(R.id.auto_sms_text)
+            .text.toString().trim()
+        toast("Call settings saved")
+        refreshStatus()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

@@ -137,6 +137,25 @@ class ApiClient(private val ctx: Context) {
     fun requeue(id: Int): Boolean =
         post("/api/v1/device/messages/$id/requeue", JSONObject())?.has("__error") == false
 
+    /** Report an SMS the phone sent itself (call auto-reply etc.) so it
+     *  lands in the panel as a normal outbound message. */
+    fun reportSentSms(to: String, body: String): Boolean =
+        post("/api/v1/device/report-sent-sms", JSONObject()
+            .put("to", to).put("body", body))?.has("__error") == false
+
+    /** Report an incoming call attempt (answer+hangup already happened on
+     *  the device) so it lands in the panel via the 'call' webhook.
+     *  Queued like inbound -- a missed call report is gone if the POST dies. */
+    fun reportCall(number: String, smsReplied: Boolean): Boolean {
+        val path = "/api/v1/device/call"
+        val payload = JSONObject()
+            .put("number", number)
+            .put("sms_replied", if (smsReplied) 1 else 0)
+        val ok = post(path, payload)?.has("__error") == false
+        if (!ok) ApiQueue.enqueue(ctx, path, payload)
+        return ok
+    }
+
     fun postInbound(
         from: String, body: String?, type: String = "sms",
         receivedAt: String? = null, subject: String? = null,
