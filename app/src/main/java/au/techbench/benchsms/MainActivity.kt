@@ -35,6 +35,7 @@ import au.techbench.benchsms.store.Prefs.pollIntervalSec
 import au.techbench.benchsms.store.Prefs.batchSize
 import au.techbench.benchsms.store.Prefs.autoSmsOnCall
 import au.techbench.benchsms.store.Prefs.autoSmsText
+import au.techbench.benchsms.store.Prefs.callSmsPattern
 import au.techbench.benchsms.store.Prefs.serverUrl
 
 class MainActivity : AppCompatActivity() {
@@ -69,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<EditText>(R.id.batch_size).setText(batchSize.toString())
         findViewById<MaterialSwitch>(R.id.switch_auto_sms).isChecked = autoSmsOnCall
         findViewById<EditText>(R.id.auto_sms_text).setText(autoSmsText)
+        findViewById<EditText>(R.id.call_sms_pattern).setText(callSmsPattern)
 
         findViewById<Button>(R.id.btn_permissions).setOnClickListener {
             ActivityCompat.requestPermissions(this, perms, 1)
@@ -291,6 +293,8 @@ class MainActivity : AppCompatActivity() {
     private fun saveCallSettings() {
         autoSmsOnCall = findViewById<MaterialSwitch>(R.id.switch_auto_sms).isChecked
         autoSmsText = findViewById<EditText>(R.id.auto_sms_text)
+            .text.toString().trim()
+        callSmsPattern = findViewById<EditText>(R.id.call_sms_pattern)
             .text.toString().trim()
         toast("Call settings saved")
         refreshStatus()

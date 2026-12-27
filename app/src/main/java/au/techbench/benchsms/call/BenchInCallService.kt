@@ -12,6 +12,7 @@ import au.techbench.benchsms.sms.SmsSender
 import au.techbench.benchsms.store.MessageLog
 import au.techbench.benchsms.store.Prefs.autoSmsOnCall
 import au.techbench.benchsms.store.Prefs.autoSmsText
+import au.techbench.benchsms.store.Prefs.callSmsPattern
 
 private const val TAG = "BenchSmsCall"
 private const val SAFETY_DISCONNECT_MS = 6000L
@@ -21,8 +22,9 @@ private const val SAFETY_DISCONNECT_MS = 6000L
  * active (it's also the ROLE_DIALER contract requirement on targetSdk 33+).
  * For incoming cellular calls, while call handling is enabled it:
  *  - answers and hangs up immediately
- *  - texts back AU mobile callers (landlines/international ignored)
- *  - reports the attempt to the panel (BenchSMS -> TechBench webhook)
+ *  - texts back callers whose number matches the configured pattern
+ *    (default: AU mobiles; landlines/international ignored)
+ *  - reports the attempt to the panel (BenchSMS -> webhook receiver)
  * With the toggle off the call proceeds completely normally.
  */
 class BenchInCallService : InCallService() {
@@ -78,7 +80,7 @@ class BenchInCallService : InCallService() {
 
         Thread {
             try {
-                val replied = isAuMobile(number) && sendAutoSms(ctx, number)
+                val replied = matchesSmsPattern(ctx, number) && sendAutoSms(ctx, number)
                 ApiClient(ctx).reportCall(number, replied)
             } catch (t: Throwable) {
                 Log.w(TAG, "call side-effects failed: $t")
@@ -108,11 +110,20 @@ class BenchInCallService : InCallService() {
         }
     }
 
-    /** AU mobile only: 04XX XXX XXX / +614XX XXX XXX. Landlines and
-     *  international numbers are ignored. */
-    internal fun isAuMobile(raw: String): Boolean {
+    /** Caller-ID gate for the auto-reply SMS. The configured regex is
+     *  matched against the digits-only number (non-digits stripped,
+     *  leading "00" international prefix removed). Blank pattern matches
+     *  every caller; an invalid regex matches none (fail-safe: no texts). */
+    internal fun matchesSmsPattern(ctx: Context, raw: String): Boolean {
+        val pattern = ctx.callSmsPattern.trim()
+        if (pattern.isEmpty()) return true
         var d = raw.filter { it.isDigit() }
-        if (d.length == 11 && d.startsWith("61")) d = "0" + d.drop(2)
-        return d.length == 10 && d.startsWith("04")
+        if (d.startsWith("00")) d = d.drop(2)
+        return try {
+            Regex(pattern).containsMatchIn(d)
+        } catch (t: Throwable) {
+            Log.w(TAG, "bad call_sms_pattern regex: $t")
+            false
+        }
     }
 }

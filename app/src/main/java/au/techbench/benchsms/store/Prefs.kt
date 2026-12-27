@@ -9,8 +9,7 @@ object Prefs {
     private fun p(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     var Context.serverUrl: String
-        get() = p(this).getString("server_url", "")?.takeIf { it.isNotBlank() }
-            ?: "https://sms.techbench.au"
+        get() = p(this).getString("server_url", "") ?: ""
         set(v) = p(this).edit().putString("server_url", v.trimEnd('/')).apply()
 
     var Context.pairedDeviceToken: String
@@ -54,18 +53,26 @@ object Prefs {
 
     // --- Call handling (default-dialer role) ---
 
-    /** Master switch: answer+hangup incoming calls, auto-SMS AU mobiles,
-     *  report every attempt to the panel. */
+    /** Master switch: answer+hangup incoming calls, auto-SMS callers whose
+     *  number matches callSmsPattern, report every attempt to the panel. */
     var Context.autoSmsOnCall: Boolean
         get() = p(this).getBoolean("auto_sms_on_call", false)
         set(v) = p(this).edit().putBoolean("auto_sms_on_call", v).apply()
 
     var Context.autoSmsText: String
         get() = p(this).getString("auto_sms_text",
-            "Hi, it's TechBench -- we can't take calls but we got your number. " +
+            "Hi, we can't take calls right now but we got your number. " +
                 "Reply here by text and we'll help you out.")
             ?: ""
         set(v) = p(this).edit().putString("auto_sms_text", v).apply()
+
+    /** Regex the caller's digits must match to receive the auto-reply SMS.
+     *  Matched against digits only (non-digits stripped, leading "00"
+     *  removed). Default covers AU mobiles in local (04...) and
+     *  international (+614...) formats. Blank = text every caller. */
+    var Context.callSmsPattern: String
+        get() = p(this).getString("call_sms_pattern", "^(04|614)") ?: "^(04|614)"
+        set(v) = p(this).edit().putString("call_sms_pattern", v).apply()
 
     fun Context.paired() = serverUrl.isNotBlank() && pairedDeviceToken.isNotBlank()
 
